@@ -1,5 +1,3 @@
-package tools.fmc.companion.hubkit
-
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Base64
