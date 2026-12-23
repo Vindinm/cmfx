@@ -32,31 +32,30 @@ object Secrets {
     val googleBuilt get() = BuildConfig.GOOGLE_CLIENT_ID.isNotEmpty()
 }
 
-// Watch assistant redirected from Gemini API to OpenAI-compatible DeepSeek API.
-// Paste your DeepSeek API key into the Gemini API key field in CMFX settings.
+// Watch assistant configured for OpenRouter free models (sk-or-v1-...).
+// Paste your OpenRouter API key into the Gemini API key field in CMFX settings.
 
 object Gemini : WatchService {
     override val app = "Gemini"
 
-    /** Base URL (OpenAI-compatible). Can be swapped to OpenRouter or any proxy if needed. */
-    private const val BASE_URL = "https://api.deepseek.com"
+    private const val BASE_URL = "https://openrouter.ai/api/v1"
 
-    /** DeepSeek models: API id to the short name shown on the watch. */
+    /** OpenRouter free models: API id to the short name shown on the watch. */
     val free = listOf(
-        "deepseek-flash" to "DS Flash",
-        "deepseek-v4-pro" to "DS V4 Pro"
+        "deepseek/deepseek-v4-flash:free" to "DS V4 Free",
+        "deepseek/deepseek-v4.1-flash-1017:free" to "DS V4.1 Free",
+        "openrouter/free" to "Auto Free"
     )
 
-    /** Defaults: fast Flash model with thinking off for instant watch replies. */
-    const val defaultModel = "deepseek-flash"
+    /** Defaults: DeepSeek V4 Flash Free with reasoning off for faster watch replies. */
+    const val defaultModel = "deepseek/deepseek-v4-flash:free"
     const val defaultEffort = "OFF"
 
     private val allEfforts = listOf(
         "OFF" to "Off",
         "LOW" to "Low",
         "MEDIUM" to "Medium",
-        "HIGH" to "High",
-        "MAX" to "Max"
+        "HIGH" to "High"
     )
 
     fun efforts(m: String = model): List<Pair<String, String>> = allEfforts
@@ -158,7 +157,7 @@ object Gemini : WatchService {
         )
     )
 
-    fun short(m: String) = free.firstOrNull { it.first == m }?.second ?: m.removePrefix("deepseek-")
+    fun short(m: String) = free.firstOrNull { it.first == m }?.second ?: m.substringAfterLast("/")
 
     private enum class Pick { MODEL, EFFORT }
     private var picking: Pick? = null
@@ -167,7 +166,7 @@ object Gemini : WatchService {
         val rows = mutableListOf<ChatsProto.Row>()
         when (picking) {
             Pick.MODEL -> models.forEachIndexed { k, m ->
-                rows += ChatsProto.Row(2 + k, name = short(m), preview = if (m == model) "In use" else "DeepSeek")
+                rows += ChatsProto.Row(2 + k, name = short(m), preview = if (m == model) "In use" else "Free")
             }
             Pick.EFFORT -> efforts().forEachIndexed { k, (v, t) ->
                 rows += ChatsProto.Row(2 + k, name = t, preview = if (v == effort) "In use" else "Thinking")
@@ -219,7 +218,7 @@ object Gemini : WatchService {
         try {
             Hub.send(app, if (fresh) chat(c) else quick())
             if (Secrets.geminiKey.isEmpty()) {
-                Hub.send(app, s.feed("Add your DeepSeek API key in CMFX on the phone."))
+                Hub.send(app, s.feed("Add your OpenRouter API key in CMFX on the phone."))
                 return
             }
             val full = StringBuilder()
@@ -240,13 +239,13 @@ object Gemini : WatchService {
         }
     }
 
-    private fun request(turns: List<Turn>, withThinking: Boolean): HttpURLConnection {
+    private fun request(turns: List<Turn>, withReasoning: Boolean): HttpURLConnection {
         val messages = JSONArray().put(
             JSONObject()
                 .put("role", "system")
                 .put(
                     "content",
-                    "You answer on a small round watch. Plain sentences, no markdown, no lists, no emoji. At most 60 words."
+                    "You answer on a small round watch. Reply in the user's language. Plain sentences, no markdown, no lists, no emoji. At most 60 words."
                 )
         )
         for (t in turns) {
@@ -262,12 +261,11 @@ object Gemini : WatchService {
             .put("stream", true)
             .put("messages", messages)
 
-        if (withThinking) {
+        if (withReasoning) {
             if (effort == "OFF") {
-                body.put("thinking", JSONObject().put("type", "disabled"))
+                body.put("reasoning", JSONObject().put("enabled", false))
             } else {
-                body.put("thinking", JSONObject().put("type", "enabled"))
-                body.put("reasoning_effort", effort.lowercase())
+                body.put("reasoning", JSONObject().put("effort", effort.lowercase()))
             }
         }
 
@@ -277,7 +275,9 @@ object Gemini : WatchService {
         c.readTimeout = 45_000
         c.doOutput = true
         c.setRequestProperty("Content-Type", "application/json")
-        c.setRequestProperty("Authorization", "Bearer ${Secrets.geminiKey}")
+        c.setRequestProperty("Authorization", "Bearer ${Secrets.geminiKey.trim()}")
+        c.setRequestProperty("HTTP-Referer", "https://github.com/InukaAsith/cmfx")
+        c.setRequestProperty("X-Title", "CMFX Watch")
         c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         return c
     }
@@ -285,7 +285,7 @@ object Gemini : WatchService {
     private suspend fun stream(turns: List<Turn>, piece: suspend (String) -> Unit) {
         val c = withContext(Dispatchers.IO) {
             var c = request(turns, true)
-            // if the model rejects thinking parameters, retry without them
+            // if a free provider rejects the reasoning parameter, retry without it
             if (c.responseCode == 400) {
                 c.disconnect()
                 c = request(turns, false)
@@ -297,11 +297,11 @@ object Gemini : WatchService {
             if (code != 200) {
                 val err = withContext(Dispatchers.IO) {
                     runCatching {
-                        JSONObject(c.errorStream?.bufferedReader()?.readText() ?: "")
+                        JSONObject(c.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() ?: "")
                             .optJSONObject("error")?.optString("message")
                     }.getOrNull()
                 }
-                throw HubError("DeepSeek $code${if (!err.isNullOrEmpty()) ": $err" else ""}")
+                throw HubError("OpenRouter $code${if (!err.isNullOrEmpty()) ": $err" else ""}")
             }
             val r = c.inputStream.bufferedReader(Charsets.UTF_8)
             while (true) {
@@ -311,10 +311,12 @@ object Gemini : WatchService {
                 if (payload == "[DONE]") break
                 if (payload.isEmpty()) continue
                 val j = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                j.optJSONObject("error")?.optString("message")?.takeIf { it.isNotEmpty() }?.let {
+                    throw HubError("OpenRouter: $it")
+                }
                 val choices = j.optJSONArray("choices") ?: continue
                 for (i in 0 until choices.length()) {
                     val delta = choices.getJSONObject(i).optJSONObject("delta") ?: continue
-                    // skip reasoning_content and JSON null chunks so they don't clutter the watch screen
                     if (!delta.isNull("content")) {
                         val content = delta.optString("content", "")
                         if (content.isNotEmpty()) piece(content)
@@ -326,22 +328,22 @@ object Gemini : WatchService {
         }
     }
 
-    /** The page's "Check the key": lightweight check via /models without spending tokens. */
+    /** The page's "Check the key": verifies the OpenRouter key via /auth/key without spending quota. */
     suspend fun check() {
         status = null
         status = withContext(Dispatchers.IO) {
             runCatching {
-                val c = URL("$BASE_URL/models").openConnection() as HttpURLConnection
-                c.setRequestProperty("Authorization", "Bearer ${Secrets.geminiKey}")
+                val c = URL("$BASE_URL/auth/key").openConnection() as HttpURLConnection
+                c.setRequestProperty("Authorization", "Bearer ${Secrets.geminiKey.trim()}")
                 c.connectTimeout = 15_000
                 c.readTimeout = 15_000
                 val code = c.responseCode
-                if (code == 200) "The key works: $model is ready." else {
+                if (code == 200) "The key works: ${short(model)} is ready." else {
                     val msg = runCatching {
-                        JSONObject(c.errorStream?.bufferedReader()?.readText() ?: "")
+                        JSONObject(c.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() ?: "")
                             .optJSONObject("error")?.optString("message")
                     }.getOrNull()
-                    "DeepSeek $code: ${msg ?: "the key was refused"}"
+                    "OpenRouter $code: ${msg ?: "the key was refused"}"
                 }
             }.getOrElse { it.message }
         }
