@@ -32,23 +32,151 @@ object Secrets {
     val googleBuilt get() = BuildConfig.GOOGLE_CLIENT_ID.isNotEmpty()
 }
 
-// Watch assistant configured for OpenRouter free models (sk-or-v1-...).
-// Paste your OpenRouter API key into the Gemini API key field in CMFX settings.
+// Universal OpenAI-compatible watch assistant.
+// Key formats in CMFX API key field:
+//   1) Just key:          gsk_... (Groq), sk-... (DeepSeek), sk-or-... (OpenRouter), sk-proj-... (OpenAI), AIza... (Gemini)
+//   2) Key + model:       gsk_...|llama-3.1-8b-instant
+//   3) Custom endpoint:   https://api.example.com/v1|your-key|model-id
 
 object Gemini : WatchService {
     override val app = "Gemini"
 
-    private const val BASE_URL = "https://openrouter.ai/api/v1"
+    private enum class Provider { GROQ, DEEPSEEK, OPENROUTER, OPENAI, GEMINI, CUSTOM }
 
-    /** OpenRouter free models: API id to the short name shown on the watch. */
-    val free = listOf(
-        "deepseek/deepseek-v4-flash:free" to "DS V4 Free",
-        "deepseek/deepseek-v4.1-flash-1017:free" to "DS V4.1 Free",
-        "openrouter/free" to "Auto Free"
+    private data class Config(
+        val provider: Provider,
+        val name: String,
+        val baseUrl: String,
+        val checkUrl: String,
+        val key: String,
+        val customModel: String?,
+        val defaultApiModel: String
     )
 
-    /** Defaults: DeepSeek V4 Flash Free with reasoning off for faster watch replies. */
-    const val defaultModel = "deepseek/deepseek-v4-flash:free"
+    private fun detectProvider(key: String): Provider = when {
+        key.startsWith("gsk_") -> Provider.GROQ
+        key.startsWith("sk-or-") -> Provider.OPENROUTER
+        key.startsWith("AIza") -> Provider.GEMINI
+        key.startsWith("sk-proj-") -> Provider.OPENAI
+        key.startsWith("sk-") -> Provider.DEEPSEEK
+        else -> Provider.GROQ
+    }
+
+    private fun config(): Config {
+        val raw = runCatching { Secrets.geminiKey }.getOrDefault("").trim()
+        val parts = raw.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+
+        if (parts.size >= 2 && parts[0].startsWith("http", ignoreCase = true)) {
+            val cleanUrl = parts[0].trimEnd('/').removeSuffix("/chat/completions").trimEnd('/')
+            val customModel = parts.getOrNull(2)
+            return Config(
+                provider = Provider.CUSTOM,
+                name = "Custom",
+                baseUrl = cleanUrl,
+                checkUrl = "$cleanUrl/models",
+                key = parts[1],
+                customModel = customModel,
+                defaultApiModel = customModel ?: "gpt-4o-mini"
+            )
+        }
+
+        val key = parts.getOrNull(0) ?: ""
+        val customModel = parts.getOrNull(1)
+        return when (val p = detectProvider(key)) {
+            Provider.GROQ -> Config(
+                provider = p,
+                name = "Groq",
+                baseUrl = "https://api.groq.com/openai/v1",
+                checkUrl = "https://api.groq.com/openai/v1/models",
+                key = key,
+                customModel = customModel,
+                defaultApiModel = customModel ?: "llama-3.3-70b-versatile"
+            )
+            Provider.DEEPSEEK -> Config(
+                provider = p,
+                name = "DeepSeek",
+                baseUrl = "https://api.deepseek.com",
+                checkUrl = "https://api.deepseek.com/models",
+                key = key,
+                customModel = customModel,
+                defaultApiModel = customModel ?: "deepseek-flash"
+            )
+            Provider.OPENROUTER -> Config(
+                provider = p,
+                name = "OpenRouter",
+                baseUrl = "https://openrouter.ai/api/v1",
+                checkUrl = "https://openrouter.ai/api/v1/auth/key",
+                key = key,
+                customModel = customModel,
+                defaultApiModel = customModel ?: "openrouter/free"
+            )
+            Provider.OPENAI -> Config(
+                provider = p,
+                name = "OpenAI",
+                baseUrl = "https://api.openai.com/v1",
+                checkUrl = "https://api.openai.com/v1/models",
+                key = key,
+                customModel = customModel,
+                defaultApiModel = customModel ?: "gpt-4o-mini"
+            )
+            Provider.GEMINI -> Config(
+                provider = p,
+                name = "Gemini",
+                baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+                checkUrl = "https://generativelanguage.googleapis.com/v1beta/openai/models",
+                key = key,
+                customModel = customModel,
+                defaultApiModel = customModel ?: "gemini-3.8-flash"
+            )
+            Provider.CUSTOM -> Config(
+                provider = p,
+                name = "Custom",
+                baseUrl = "https://api.groq.com/openai/v1",
+                checkUrl = "https://api.groq.com/openai/v1/models",
+                key = key,
+                customModel = customModel,
+                defaultApiModel = customModel ?: "llama-3.3-70b-versatile"
+            )
+        }
+    }
+
+    /** Dynamic model list based on the active API key. "auto" always picks the provider's best default or custom model. */
+    val free: List<Pair<String, String>>
+        get() {
+            val cfg = config()
+            return when (cfg.provider) {
+                Provider.GROQ -> listOf(
+                    "auto" to (cfg.customModel?.substringAfterLast("/")?.take(14) ?: "Auto Groq"),
+                    "llama-3.3-70b-versatile" to "Llama 70B",
+                    "llama-3.1-8b-instant" to "Llama 8B Fast"
+                )
+                Provider.DEEPSEEK -> listOf(
+                    "auto" to (cfg.customModel?.take(14) ?: "Auto DS"),
+                    "deepseek-flash" to "DS Flash",
+                    "deepseek-v4-pro" to "DS V4 Pro"
+                )
+                Provider.OPENROUTER -> listOf(
+                    "auto" to (cfg.customModel?.substringAfterLast("/")?.take(14) ?: "Auto Free"),
+                    "deepseek/deepseek-v4-flash:free" to "DS V4 Free",
+                    "openrouter/free" to "OR Free"
+                )
+                Provider.OPENAI -> listOf(
+                    "auto" to (cfg.customModel?.take(14) ?: "Auto GPT"),
+                    "gpt-4o-mini" to "GPT-4o Mini",
+                    "gpt-4.1-mini" to "GPT-4.1 Mini"
+                )
+                Provider.GEMINI -> listOf(
+                    "auto" to (cfg.customModel?.removePrefix("gemini-")?.take(14) ?: "Auto Gem"),
+                    "gemini-3.8-flash" to "3.8 Flash",
+                    "gemini-3.5-flash-lite" to "3.5 Lite"
+                )
+                Provider.CUSTOM -> listOf(
+                    "auto" to (cfg.customModel?.substringAfterLast("/")?.take(14) ?: "Custom")
+                )
+            }
+        }
+
+    const val defaultModel = "auto"
     const val defaultEffort = "OFF"
 
     private val allEfforts = listOf(
@@ -80,6 +208,11 @@ object Gemini : WatchService {
     var effort: String
         get() = fit(prefs().getString("effort", defaultEffort)!!, model)
         set(v) = prefs().edit().putString("effort", v).apply()
+
+    private fun resolveModel(cfg: Config): String {
+        val selected = model
+        return if (selected == "auto") cfg.defaultApiModel else selected
+    }
 
     @Volatile var status: String? = null; private set
 
@@ -163,10 +296,11 @@ object Gemini : WatchService {
     private var picking: Pick? = null
 
     private suspend fun sendPick() {
+        val cfg = config()
         val rows = mutableListOf<ChatsProto.Row>()
         when (picking) {
             Pick.MODEL -> models.forEachIndexed { k, m ->
-                rows += ChatsProto.Row(2 + k, name = short(m), preview = if (m == model) "In use" else "Free")
+                rows += ChatsProto.Row(2 + k, name = short(m), preview = if (m == model) "In use" else cfg.name)
             }
             Pick.EFFORT -> efforts().forEachIndexed { k, (v, t) ->
                 rows += ChatsProto.Row(2 + k, name = t, preview = if (v == effort) "In use" else "Thinking")
@@ -217,12 +351,13 @@ object Gemini : WatchService {
         save()
         try {
             Hub.send(app, if (fresh) chat(c) else quick())
-            if (Secrets.geminiKey.isEmpty()) {
-                Hub.send(app, s.feed("Add your OpenRouter API key in CMFX on the phone."))
+            val cfg = config()
+            if (cfg.key.isEmpty()) {
+                Hub.send(app, s.feed("Add your API key in CMFX on the phone."))
                 return
             }
             val full = StringBuilder()
-            stream(c.turns) { piece ->
+            stream(cfg, c.turns) { piece ->
                 full.append(piece)
                 Hub.send(app, s.feed(piece))
             }
@@ -239,13 +374,13 @@ object Gemini : WatchService {
         }
     }
 
-    private fun request(turns: List<Turn>, withReasoning: Boolean): HttpURLConnection {
+    private fun request(cfg: Config, turns: List<Turn>, withThinking: Boolean): HttpURLConnection {
         val messages = JSONArray().put(
             JSONObject()
                 .put("role", "system")
                 .put(
                     "content",
-                    "You answer on a small round watch. Reply in the user's language. Plain sentences, no markdown, no lists, no emoji. At most 60 words."
+                    "You answer on a small round watch. Always reply in the user's language (if Russian is typed in Latin translit, answer in Russian). Plain sentences, no markdown, no lists, no emoji. At most 60 words."
                 )
         )
         for (t in turns) {
@@ -257,38 +392,59 @@ object Gemini : WatchService {
         }
 
         val body = JSONObject()
-            .put("model", model)
+            .put("model", resolveModel(cfg))
             .put("stream", true)
             .put("messages", messages)
 
-        if (withReasoning) {
-            if (effort == "OFF") {
-                body.put("reasoning", JSONObject().put("enabled", false))
-            } else {
-                body.put("reasoning", JSONObject().put("effort", effort.lowercase()))
+        if (withThinking) {
+            when (cfg.provider) {
+                Provider.DEEPSEEK -> {
+                    if (effort == "OFF") {
+                        body.put("thinking", JSONObject().put("type", "disabled"))
+                    } else {
+                        body.put("thinking", JSONObject().put("type", "enabled"))
+                        body.put("reasoning_effort", effort.lowercase())
+                    }
+                }
+                Provider.OPENROUTER -> {
+                    if (effort == "OFF") {
+                        body.put("reasoning", JSONObject().put("enabled", false))
+                    } else {
+                        body.put("reasoning", JSONObject().put("effort", effort.lowercase()))
+                    }
+                }
+                else -> {
+                    // For Groq, OpenAI, Gemini & custom endpoints, only pass reasoning_effort if explicitly enabled
+                    if (effort != "OFF") {
+                        body.put("reasoning_effort", effort.lowercase())
+                    }
+                }
             }
         }
 
-        val c = URL("$BASE_URL/chat/completions").openConnection() as HttpURLConnection
+        val c = URL("${cfg.baseUrl}/chat/completions").openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.connectTimeout = 15_000
         c.readTimeout = 45_000
         c.doOutput = true
         c.setRequestProperty("Content-Type", "application/json")
-        c.setRequestProperty("Authorization", "Bearer ${Secrets.geminiKey.trim()}")
-        c.setRequestProperty("HTTP-Referer", "https://github.com/InukaAsith/cmfx")
-        c.setRequestProperty("X-Title", "CMFX Watch")
+        c.setRequestProperty("Authorization", "Bearer ${cfg.key}")
+        c.setRequestProperty("User-Agent", "CMFX-Watch/1.0")
+        if (cfg.provider == Provider.OPENROUTER) {
+            c.setRequestProperty("HTTP-Referer", "https://github.com/InukaAsith/cmfx")
+            c.setRequestProperty("X-Title", "CMFX Watch")
+        }
         c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         return c
     }
 
-    private suspend fun stream(turns: List<Turn>, piece: suspend (String) -> Unit) {
+    private suspend fun stream(cfg: Config, turns: List<Turn>, piece: suspend (String) -> Unit) {
         val c = withContext(Dispatchers.IO) {
-            var c = request(turns, true)
-            // if a free provider rejects the reasoning parameter, retry without it
+            var c = request(cfg, turns, true)
+            // if a provider rejects thinking/reasoning parameters, retry cleanly without them
             if (c.responseCode == 400) {
                 c.disconnect()
-                c = request(turns, false)
+                c = request(cfg, turns, false)
             }
             c
         }
@@ -296,12 +452,12 @@ object Gemini : WatchService {
             val code = withContext(Dispatchers.IO) { c.responseCode }
             if (code != 200) {
                 val err = withContext(Dispatchers.IO) {
-                    runCatching {
-                        JSONObject(c.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() ?: "")
-                            .optJSONObject("error")?.optString("message")
-                    }.getOrNull()
+                    val raw = runCatching { c.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() }.getOrNull().orEmpty()
+                    runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: raw.take(120)
                 }
-                throw HubError("OpenRouter $code${if (!err.isNullOrEmpty()) ": $err" else ""}")
+                throw HubError("${cfg.name} $code${if (err.isNotEmpty()) ": $err" else ""}")
             }
             val r = c.inputStream.bufferedReader(Charsets.UTF_8)
             while (true) {
@@ -312,7 +468,7 @@ object Gemini : WatchService {
                 if (payload.isEmpty()) continue
                 val j = runCatching { JSONObject(payload) }.getOrNull() ?: continue
                 j.optJSONObject("error")?.optString("message")?.takeIf { it.isNotEmpty() }?.let {
-                    throw HubError("OpenRouter: $it")
+                    throw HubError("${cfg.name}: $it")
                 }
                 val choices = j.optJSONArray("choices") ?: continue
                 for (i in 0 until choices.length()) {
@@ -328,22 +484,31 @@ object Gemini : WatchService {
         }
     }
 
-    /** The page's "Check the key": verifies the OpenRouter key via /auth/key without spending quota. */
+    /** The page's "Check the key": verifies the active provider key without spending tokens. */
     suspend fun check() {
         status = null
         status = withContext(Dispatchers.IO) {
+            val cfg = config()
+            if (cfg.key.isEmpty()) return@withContext "Add your API key first."
             runCatching {
-                val c = URL("$BASE_URL/auth/key").openConnection() as HttpURLConnection
-                c.setRequestProperty("Authorization", "Bearer ${Secrets.geminiKey.trim()}")
-                c.connectTimeout = 15_000
-                c.readTimeout = 15_000
-                val code = c.responseCode
-                if (code == 200) "The key works: ${short(model)} is ready." else {
-                    val msg = runCatching {
-                        JSONObject(c.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() ?: "")
-                            .optJSONObject("error")?.optString("message")
-                    }.getOrNull()
-                    "OpenRouter $code: ${msg ?: "the key was refused"}"
+                val c = URL(cfg.checkUrl).openConnection() as HttpURLConnection
+                try {
+                    c.setRequestProperty("Authorization", "Bearer ${cfg.key}")
+                    c.setRequestProperty("User-Agent", "CMFX-Watch/1.0")
+                    c.connectTimeout = 15_000
+                    c.readTimeout = 15_000
+                    val code = c.responseCode
+                    if (code == 200) {
+                        "OK (${cfg.name}): ${resolveModel(cfg)} is ready."
+                    } else {
+                        val raw = runCatching { c.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() }.getOrNull().orEmpty()
+                        val msg = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: raw.take(120)
+                        "${cfg.name} $code: ${msg.ifEmpty { "the key was refused" }}"
+                    }
+                } finally {
+                    c.disconnect()
                 }
             }.getOrElse { it.message }
         }
