@@ -32,10 +32,10 @@ object Secrets {
     val googleBuilt get() = BuildConfig.GOOGLE_CLIENT_ID.isNotEmpty()
 }
 
-// Universal OpenAI-compatible watch assistant.
+// Universal OpenAI-compatible watch assistant with automatic Latin transliteration fallback.
 // Key formats in CMFX API key field:
 //   1) Just key:          gsk_... (Groq), sk-... (DeepSeek), sk-or-... (OpenRouter), sk-proj-... (OpenAI), AIza... (Gemini)
-//   2) Key + model:       gsk_...|llama-3.1-8b-instant
+//   2) Key + model:       gsk_...|openai/gpt-oss-20b
 //   3) Custom endpoint:   https://api.example.com/v1|your-key|model-id
 
 object Gemini : WatchService {
@@ -90,7 +90,7 @@ object Gemini : WatchService {
                 checkUrl = "https://api.groq.com/openai/v1/models",
                 key = key,
                 customModel = customModel,
-                defaultApiModel = customModel ?: "llama-3.3-70b-versatile"
+                defaultApiModel = customModel ?: "qwen/qwen3.8-27b"
             )
             Provider.DEEPSEEK -> Config(
                 provider = p,
@@ -135,20 +135,21 @@ object Gemini : WatchService {
                 checkUrl = "https://api.groq.com/openai/v1/models",
                 key = key,
                 customModel = customModel,
-                defaultApiModel = customModel ?: "llama-3.3-70b-versatile"
+                defaultApiModel = customModel ?: "qwen/qwen3.8-27b"
             )
         }
     }
 
-    /** Dynamic model list based on the active API key. "auto" always picks the provider's best default or custom model. */
+    /** Dynamic model list based on the active API key. "auto" picks the provider's default or custom model. */
     val free: List<Pair<String, String>>
         get() {
             val cfg = config()
             return when (cfg.provider) {
                 Provider.GROQ -> listOf(
-                    "auto" to (cfg.customModel?.substringAfterLast("/")?.take(14) ?: "Auto Groq"),
-                    "llama-3.3-70b-versatile" to "Llama 70B",
-                    "llama-3.1-8b-instant" to "Llama 8B Fast"
+                    "auto" to (cfg.customModel?.substringAfterLast("/")?.take(14) ?: "Auto Qwen"),
+                    "qwen/qwen3.8-27b" to "Qwen 3.8 27B",
+                    "openai/gpt-oss-20b" to "GPT-OSS 20B",
+                    "openai/gpt-oss-120b" to "GPT-OSS 120B"
                 )
                 Provider.DEEPSEEK -> listOf(
                     "auto" to (cfg.customModel?.take(14) ?: "Auto DS"),
@@ -212,6 +213,84 @@ object Gemini : WatchService {
     private fun resolveModel(cfg: Config): String {
         val selected = model
         return if (selected == "auto") cfg.defaultApiModel else selected
+    }
+
+    /** Fallback Cyrillic-to-Latin transliterator so watch replies never turn into empty punctuation. */
+    private fun toLatin(text: String): String {
+        val out = StringBuilder(text.length)
+        for (ch in text) {
+            when (ch) {
+                'А' -> out.append("A")
+                'а' -> out.append("a")
+                'Б' -> out.append("B")
+                'б' -> out.append("b")
+                'В' -> out.append("V")
+                'в' -> out.append("v")
+                'Г' -> out.append("G")
+                'г' -> out.append("g")
+                'Д' -> out.append("D")
+                'д' -> out.append("d")
+                'Е' -> out.append("E")
+                'е' -> out.append("e")
+                'Ё' -> out.append("Yo")
+                'ё' -> out.append("yo")
+                'Ж' -> out.append("Zh")
+                'ж' -> out.append("zh")
+                'З' -> out.append("Z")
+                'з' -> out.append("z")
+                'И' -> out.append("I")
+                'и' -> out.append("i")
+                'Й' -> out.append("Y")
+                'й' -> out.append("y")
+                'К' -> out.append("K")
+                'к' -> out.append("k")
+                'Л' -> out.append("L")
+                'л' -> out.append("l")
+                'М' -> out.append("M")
+                'м' -> out.append("m")
+                'Н' -> out.append("N")
+                'н' -> out.append("n")
+                'О' -> out.append("O")
+                'о' -> out.append("o")
+                'П' -> out.append("P")
+                'п' -> out.append("p")
+                'Р' -> out.append("R")
+                'р' -> out.append("r")
+                'С' -> out.append("S")
+                'с' -> out.append("s")
+                'Т' -> out.append("T")
+                'т' -> out.append("t")
+                'У' -> out.append("U")
+                'у' -> out.append("u")
+                'Ф' -> out.append("F")
+                'ф' -> out.append("f")
+                'Х' -> out.append("Kh")
+                'х' -> out.append("kh")
+                'Ц' -> out.append("Ts")
+                'ц' -> out.append("ts")
+                'Ч' -> out.append("Ch")
+                'ч' -> out.append("ch")
+                'Ш' -> out.append("Sh")
+                'ш' -> out.append("sh")
+                'Щ' -> out.append("Shch")
+                'щ' -> out.append("shch")
+                'Ъ', 'ъ' -> {}
+                'Ы' -> out.append("Y")
+                'ы' -> out.append("y")
+                'Ь', 'ь' -> out.append("'")
+                'Э' -> out.append("E")
+                'э' -> out.append("e")
+                'Ю' -> out.append("Yu")
+                'ю' -> out.append("yu")
+                'Я' -> out.append("Ya")
+                'я' -> out.append("ya")
+                '—', '–' -> out.append("-")
+                '«', '»', '“', '”' -> out.append("\"")
+                '’' -> out.append("'")
+                else -> out.append(ch)
+            }
+        }
+        return out.toString()
     }
 
     @Volatile var status: String? = null; private set
@@ -325,15 +404,15 @@ object Gemini : WatchService {
         val rows = mutableListOf(ChatsProto.Row(NEW_CHAT, name = "New chat", preview = "Ask anything", isNew = true))
         for (c in convos) rows += ChatsProto.Row(
             c.id,
-            name = c.turns.firstOrNull { it.user }?.text ?: "Chat",
-            preview = c.turns.lastOrNull { !it.user }?.text ?: ""
+            name = toLatin(c.turns.firstOrNull { it.user }?.text ?: "Chat"),
+            preview = toLatin(c.turns.lastOrNull { !it.user }?.text ?: "")
         )
         return ChatsProto.list(rows) + quick()
     }
 
     private fun chat(c: Convo): List<ByteArray> {
         val bubbles = c.turns.flatMap { t ->
-            ChatsProto.chunks(GeminiProto.clean(t.text), GeminiProto.bubble)
+            ChatsProto.chunks(GeminiProto.clean(toLatin(t.text)), GeminiProto.bubble)
                 .map { ChatsProto.Bubble(t.user, ChatsProto.plain, it) }
         }
         return ChatsProto.chat(c.id, "Gemini", bubbles.takeLast(10))
@@ -358,8 +437,9 @@ object Gemini : WatchService {
             }
             val full = StringBuilder()
             stream(cfg, c.turns) { piece ->
-                full.append(piece)
-                Hub.send(app, s.feed(piece))
+                val safePiece = toLatin(piece)
+                full.append(safePiece)
+                Hub.send(app, s.feed(safePiece))
             }
             Hub.send(app, s.finish())
             c.turns += Turn(false, full.toString().ifEmpty { "(no answer)" })
@@ -370,7 +450,7 @@ object Gemini : WatchService {
             throw e
         } catch (e: Exception) {
             status = e.message
-            runCatching { Hub.send(app, s.feed(" (error: ${e.message})")) }
+            runCatching { Hub.send(app, s.feed(" (error: ${toLatin(e.message ?: "unknown")})")) }
         }
     }
 
@@ -380,7 +460,7 @@ object Gemini : WatchService {
                 .put("role", "system")
                 .put(
                     "content",
-                    "You answer on a small round watch. Always reply in the user's language (if Russian is typed in Latin translit, answer in Russian). Plain sentences, no markdown, no lists, no emoji. At most 60 words."
+                    "You answer on a small round watch. Plain ASCII characters only, no markdown, no lists, no emoji, no Cyrillic letters. If the user writes in Russian or translit, reply in Russian using Latin transliteration (example: 'Privet! Vsyo otlichno, chem pomoch?'). At most 60 words."
                 )
         )
         for (t in turns) {
@@ -414,7 +494,6 @@ object Gemini : WatchService {
                     }
                 }
                 else -> {
-                    // For Groq, OpenAI, Gemini & custom endpoints, only pass reasoning_effort if explicitly enabled
                     if (effort != "OFF") {
                         body.put("reasoning_effort", effort.lowercase())
                     }
@@ -441,7 +520,6 @@ object Gemini : WatchService {
     private suspend fun stream(cfg: Config, turns: List<Turn>, piece: suspend (String) -> Unit) {
         val c = withContext(Dispatchers.IO) {
             var c = request(cfg, turns, true)
-            // if a provider rejects thinking/reasoning parameters, retry cleanly without them
             if (c.responseCode == 400) {
                 c.disconnect()
                 c = request(cfg, turns, false)
