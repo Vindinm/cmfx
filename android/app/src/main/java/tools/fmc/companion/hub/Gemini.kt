@@ -32,7 +32,7 @@ object Secrets {
     val googleBuilt get() = BuildConfig.GOOGLE_CLIENT_ID.isNotEmpty()
 }
 
-// Universal OpenAI-compatible watch assistant with automatic Latin transliteration fallback.
+// Universal OpenAI-compatible watch assistant with on-watch RU / Translit toggle.
 // Key formats in CMFX API key field:
 //   1) Just key:          gsk_... (Groq), sk-... (DeepSeek), sk-or-... (OpenRouter), sk-proj-... (OpenAI), AIza... (Gemini)
 //   2) Key + model:       gsk_...|openai/gpt-oss-20b
@@ -210,12 +210,18 @@ object Gemini : WatchService {
         get() = fit(prefs().getString("effort", defaultEffort)!!, model)
         set(v) = prefs().edit().putString("effort", v).apply()
 
+    /** false = normal Cyrillic Russian, true = Latin transliteration. Toggled from watch quick menu. */
+    var translit: Boolean
+        get() = prefs().getBoolean("translit", false)
+        set(v) = prefs().edit().putBoolean("translit", v).apply()
+
     private fun resolveModel(cfg: Config): String {
         val selected = model
         return if (selected == "auto") cfg.defaultApiModel else selected
     }
 
-    /** Fallback Cyrillic-to-Latin transliterator so watch replies never turn into empty punctuation. */
+    private fun formatOut(text: String): String = if (translit) toLatin(text) else text
+
     private fun toLatin(text: String): String {
         val out = StringBuilder(text.length)
         for (ch in text) {
@@ -343,6 +349,11 @@ object Gemini : WatchService {
                         picking = if (ask.text.startsWith("\u2022 Model")) Pick.MODEL else Pick.EFFORT
                         return@launch sendPick()
                     }
+                    if (ask.text.startsWith("\u2022 Text")) {
+                        translit = !translit
+                        val c = current?.let { cid -> convos.firstOrNull { it.id == cid } }
+                        return@launch send((if (c != null) chat(c) else listOf(ChatsProto.open(NEW_CHAT, "Gemini"))) + quick())
+                    }
                     if (ask.text == asking && answering != null) return@launch send(quick())
                     if (ask.id != NEW_CHAT && convos.any { it.id == ask.id }) current = ask.id
                     answering?.cancel()
@@ -365,7 +376,8 @@ object Gemini : WatchService {
     private fun quick(): List<ByteArray> = ChatsProto.quick(
         listOf(
             "\u2022 Model: ${short(model)}",
-            "\u2022 Thinking: ${efforts().firstOrNull { it.first == effort }?.second ?: effort}"
+            "\u2022 Thinking: ${efforts().firstOrNull { it.first == effort }?.second ?: effort}",
+            "\u2022 Text: ${if (translit) "Translit" else "RU"}"
         )
     )
 
@@ -404,15 +416,15 @@ object Gemini : WatchService {
         val rows = mutableListOf(ChatsProto.Row(NEW_CHAT, name = "New chat", preview = "Ask anything", isNew = true))
         for (c in convos) rows += ChatsProto.Row(
             c.id,
-            name = toLatin(c.turns.firstOrNull { it.user }?.text ?: "Chat"),
-            preview = toLatin(c.turns.lastOrNull { !it.user }?.text ?: "")
+            name = formatOut(c.turns.firstOrNull { it.user }?.text ?: "Chat"),
+            preview = formatOut(c.turns.lastOrNull { !it.user }?.text ?: "")
         )
         return ChatsProto.list(rows) + quick()
     }
 
     private fun chat(c: Convo): List<ByteArray> {
         val bubbles = c.turns.flatMap { t ->
-            ChatsProto.chunks(GeminiProto.clean(toLatin(t.text)), GeminiProto.bubble)
+            ChatsProto.chunks(GeminiProto.clean(formatOut(t.text)), GeminiProto.bubble)
                 .map { ChatsProto.Bubble(t.user, ChatsProto.plain, it) }
         }
         return ChatsProto.chat(c.id, "Gemini", bubbles.takeLast(10))
@@ -437,9 +449,8 @@ object Gemini : WatchService {
             }
             val full = StringBuilder()
             stream(cfg, c.turns) { piece ->
-                val safePiece = toLatin(piece)
-                full.append(safePiece)
-                Hub.send(app, s.feed(safePiece))
+                full.append(piece)
+                Hub.send(app, s.feed(formatOut(piece)))
             }
             Hub.send(app, s.finish())
             c.turns += Turn(false, full.toString().ifEmpty { "(no answer)" })
@@ -450,18 +461,21 @@ object Gemini : WatchService {
             throw e
         } catch (e: Exception) {
             status = e.message
-            runCatching { Hub.send(app, s.feed(" (error: ${toLatin(e.message ?: "unknown")})")) }
+            runCatching { Hub.send(app, s.feed(" (error: ${formatOut(e.message ?: "unknown")})")) }
         }
     }
 
     private fun request(cfg: Config, turns: List<Turn>, withThinking: Boolean): HttpURLConnection {
+        val sysPrompt = if (translit) {
+            "You answer on a small round watch. Plain ASCII characters only, no markdown, no lists, no emoji, no Cyrillic letters. If the user writes in Russian or translit, reply in Russian using Latin transliteration (example: 'Privet! Vsyo otlichno, chem pomoch?'). At most 60 words."
+        } else {
+            "You answer on a small round watch. Always reply in Russian (even if the user writes in Latin translit like 'Privet'). Plain sentences, no markdown, no lists, no emoji. At most 60 words."
+        }
+
         val messages = JSONArray().put(
             JSONObject()
                 .put("role", "system")
-                .put(
-                    "content",
-                    "You answer on a small round watch. Plain ASCII characters only, no markdown, no lists, no emoji, no Cyrillic letters. If the user writes in Russian or translit, reply in Russian using Latin transliteration (example: 'Privet! Vsyo otlichno, chem pomoch?'). At most 60 words."
-                )
+                .put("content", sysPrompt)
         )
         for (t in turns) {
             messages.put(
