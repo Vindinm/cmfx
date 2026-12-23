@@ -1,0 +1,30 @@
+name: Build DeepSeek APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Fetch watch assets & build APK
+        working-directory: android
+        run: |
+          chmod +x fetch-watch.sh gradlew
+          ./fetch-watch.sh
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: cmfx-deepseek-apk
+          path: android/app/build/outputs/apk/debug/*.apk
