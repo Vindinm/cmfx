@@ -4,7 +4,7 @@
 # CMFX_APPS=dir uses local builds (apps.json and the packages) instead; CMFX_APPS_REPO picks another repository.
 set -euo pipefail
 cd "$(dirname "$0")"
-repo=${CMFX_APPS_REPO:-InukaAsith/cmf-watch-sdk}
+repo=${CMFX_APPS_REPO:-Vindinm/cmf-watch-sdk}
 out=App/WatchApps
 rm -rf "$out"
 mkdir -p "$out"
