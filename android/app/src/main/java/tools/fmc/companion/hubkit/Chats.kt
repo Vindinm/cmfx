@@ -346,9 +346,11 @@ object GeminiProto {
     fun clean(t: String): String {
         val s = t.replace("**", "").replace("`", "").replace("#", "").replace("—", "-").replace("–", "-")
             .replace("\n", " ").replace("* ", "")
-        val keep = setOf(0x2019, 0x201C, 0x201D, 0x2026, 0x2022)
+        val keep = setOf(0x0401, 0x0451, 0x2116, 0x2019, 0x201C, 0x201D, 0x2026, 0x2022)
         val sb = StringBuilder()
-        s.codePoints().forEach { c -> if (c in 0x20 until 0x7F || c in 0xA0..0xFF || c in keep) sb.appendCodePoint(c) }
+        s.codePoints().forEach { c ->
+            if (c in 0x20 until 0x7F || c in 0xA0..0xFF || c in 0x0410..0x044F || c in keep) sb.appendCodePoint(c)
+        }
         return sb.toString()
     }
 
